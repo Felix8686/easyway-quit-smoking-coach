@@ -98,13 +98,18 @@ description: 基于亚伦·卡尔《这书能让你戒烟》完整方法链的�
 ### 3. 自然语言快捷指令（严禁模型心算日期！）
 **铁律：跨天长会话中模型极易受历史上下文日期误导而算错“今天/明天”。绝对禁止手写任何日期字符串！更新状态必须优先调用 `scripts/heartbeat.py` 自带的命令行参数（基于系统实时时钟自动计算），并始终同步清零 `unread_streak`、更新 `last_user_reply_at`。**
 
-- **“开始戒烟” / “重新计时”**：
-  - 开始戒烟前先完成“最后一支烟前认知检查”（见书籍映射）。若用户已停止，则不要求补抽最后一支。
-  - 用户明确决定开始或确认重新计时后执行：`python3 scripts/heartbeat.py --restart-now`
-  - 效果：`active=true`，`quit_started_at=now`，`unread_streak=0`，`paused_until=null`，`next_check_at=now+40m`。输出热烈支持与首个关怀提示。
+- **“开始戒烟” / “重新计时” / “开始计时”**：
+  - 若用户刚准备停烟且有明显犹豫或被剥夺感，先简短做“最后一支烟前认知检查”（见书籍映射）；若用户已直接下达“开始计时”或已停止，则立即执行，不阻塞、不要求补抽最后一支。
+  - 执行：`python3 scripts/heartbeat.py --restart-now`
+  - 效果：`active=true`，`quit_started_at=now`，`unread_streak=0`，`paused_until=null`，`next_check_at=now+40m`（并自动重置门控缓存）。
+  - 回复要求：不要只干巴巴报“计时已开始”。要带入 Easyway 视角——祝贺对方以非吸烟者身份开启自由时间（“你没有放弃任何享受，只是走出了循环”），告知下次大概 40 分钟前后（受 10 分钟心跳节拍影响可能略有浮动）来打个招呼。
+- **“停止计时” / “先停了” / “抽了一口”**：
+  - 执行：`python3 scripts/heartbeat.py --stop`
+  - 效果：`active=false`，清空 `quit_started_at` / `next_check_at` / `paused_until`，并在输出中返回本轮真实 `elapsed_text`（同时重置门控缓存）。
+  - 回复要求：先如实报出本轮无烟时长（`elapsed_text`），再按**模式 5**给 1–2 句温和的 Easyway 拆解——不羞辱、不宣布“一切归零”、不说教；点明“这只是旧习惯惯性，并不代表你做不到，随时想重新出发跟我说「开始计时」就行”。
 - **“暂停至明早/明日 X 点” / “中断至指定时刻”**：
   - 执行（例：明日 12:00 重启）：`python3 scripts/heartbeat.py --pause-until-time 12:00 --days-offset 1 --restart-on-resume`（若仅暂停不重置计时，去掉 `--restart-on-resume`）。
-  - **关键**：`--days-offset 1` 严格按当前系统日期加 1 天，且直接将 `next_check_at` 对齐到目标时刻本身，确保恢复点一到即发开场问候；回复用户时需明确报出具体日期（如“11月26日 12:00”）。
+  - **关键**：`--days-offset 1` 严格按当前系统日期加 1 天，且直接将 `next_check_at` 对齐到目标时刻本身，确保恢复点一到即发开场问候；回复用户时需明确报出具体日期与“前后”（如“11月26日 12:00 前后”）。
 - **“暂停 X 小时” / “别烦我” / “安静一会儿”**：
   - 执行：`python3 scripts/heartbeat.py --pause-hours X`
   - 回复简明确认：“明白，已为你静音 X 小时，随时可以找我。”
@@ -112,8 +117,9 @@ description: 基于亚伦·卡尔《这书能让你戒烟》完整方法链的�
   - 执行：`python3 scripts/heartbeat.py --resume`
 - **“调整静默时段为 XX:XX 到 YY:YY”**：
   - 执行：`python3 scripts/heartbeat.py --set-quiet-hours XX:XX YY:YY`
-- **普通对话回复（如“目前挺平静”/“有点烦躁”）**：
-  - 执行：`python3 scripts/heartbeat.py --ack-reply --mood <calm|craving> --next-in-minutes <15~20 或按阶段拉长>`
+- **普通对话回复（如“目前挺平静”/“有点烦躁”/“这会儿有点忙”）**：
+  - 执行：`python3 scripts/heartbeat.py --ack-reply --mood <calm|craving> --next-in-minutes <15~20 或按阶段拉长>`（若用户明确说正在忙，可顺势拉长至 90–120 分钟）。
+  - 回复要求：先接住对方真实状态（忙就少打扰、烦躁就拆解），再顺带给 1 句轻量的 Easyway 视角（例如“忙起来的时候反而把烟忘了，正说明你本来就不需要它”），不要只机械回复时间点。
 
 ---
 
@@ -144,8 +150,14 @@ description: 基于亚伦·卡尔《这书能让你戒烟》完整方法链的�
    - 例：“今天午饭后嘴巴里感觉干净清爽吗？”
 
 ### 2. 状态写回约束（必需）
-主动推送消息发出后，Agent 必须立即同步外部 `state.json` 文件：
-- `last_sent_at`：更新为当前时间（ISO8601）。
-- `unread_streak`：数值自增 `1`。
-- `next_check_at`：根据当前阶段与上轮情绪计算并写入新的到期时间（ISO8601）。
-- 保留 `quit_started_at`、`quiet_hours` 与 `timezone` 原有配置。
+主动推送消息发出后，Agent 必须立即调用脚本回写外部 `state.json`（严禁手算 ISO 时间或手动覆盖文件）：
+- 执行：`python3 scripts/heartbeat.py --state-path <STATE_PATH> --cron-sent --next-in-minutes <N>`
+- 脚本会自动将 `last_sent_at` 设为当前时间、`unread_streak` 自增 `1`、`next_check_at` 推进 `N` 分钟，并完整保留 `quit_started_at`、`quiet_hours` 与 `timezone`。
+
+---
+
+## 六、运行环境与门控说明
+
+- **脚本路径**：始终使用本技能目录下的 `scripts/heartbeat.py`（配合 `--state-path` 或环境变量 `EASYWAY_STATE_PATH`），不要去其他目录猜测脚本位置。
+- **门控防重放**：`heartbeat.py` 在执行状态变更（除 `--cron-sent` 外）时会自动将同目录的 `gate_sticky.json` 重置为 `{"should_trigger": false}`，避免暂停或停止后下一轮 Cron 重放旧触发载荷。
+- **10 分钟 tick 抖动**：Cron 每 10 分钟运行一次门控检查，`next_check_at` 落在两个 tick 之间时，主动消息最多晚到约 10 分钟。向用户承诺时间时应表述为“X 点前后”，若用户询问延迟，先核对 `state.json` 的 `next_check_at` 与门控输出再如实解释。

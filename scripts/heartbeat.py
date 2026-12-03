@@ -192,12 +192,25 @@ def parse_hhmm(hhmm: str) -> time:
     return time(int(parts[0]), int(parts[1]))
 
 
-def apply_state_mutation(state: dict, args, now: datetime) -> bool:
+def reset_gate_sticky(state_path: Path) -> None:
+    """Reset gate_sticky.json if present so paused/restarted state cannot replay stale triggers."""
+    sticky_file = state_path.parent / "gate_sticky.json"
+    if not sticky_file.exists():
+        return
+    try:
+        with open(sticky_file, "w", encoding="utf-8") as f:
+            json.dump({"text": '{"should_trigger": false}', "due_at": "", "attempt": 0}, f, ensure_ascii=False)
+    except Exception:
+        pass
+
+
+def apply_state_mutation(state: dict, args, now: datetime) -> tuple[bool, dict]:
     """
     Apply deterministic state updates anchored to real system clock `now`.
-    Returns True if a mutation action was performed.
+    Returns (mutated, extra_info) where extra_info may include elapsed_text on --stop.
     """
     mutated = False
+    extra = {}
     tz = now.tzinfo
 
     if args.pause_until_time:
@@ -230,6 +243,19 @@ def apply_state_mutation(state: dict, args, now: datetime) -> bool:
         state["last_sent_at"] = None
         state["next_check_at"] = (now + timedelta(minutes=next_m)).isoformat()
         mutated = True
+    elif args.stop:
+        quit_started_str = state.get("quit_started_at")
+        if quit_started_str:
+            quit_started_dt = parse_iso(quit_started_str, tz)
+            extra["elapsed_text"] = calculate_elapsed_text(now - quit_started_dt)
+        else:
+            extra["elapsed_text"] = "0分钟"
+        state["active"] = False
+        state["quit_started_at"] = None
+        state["next_check_at"] = None
+        state["paused_until"] = None
+        state["last_mood"] = args.mood or "stopped"
+        mutated = True
     elif args.resume:
         next_m = args.next_in_minutes if args.next_in_minutes is not None else 40
         state["active"] = True
@@ -240,6 +266,14 @@ def apply_state_mutation(state: dict, args, now: datetime) -> bool:
         if args.next_in_minutes is not None:
             state["next_check_at"] = (now + timedelta(minutes=args.next_in_minutes)).isoformat()
         mutated = True
+    elif args.cron_sent:
+        next_m = args.next_in_minutes if args.next_in_minutes is not None else 40
+        state["last_sent_at"] = now.isoformat()
+        state["unread_streak"] = int(state.get("unread_streak") or 0) + 1
+        state["next_check_at"] = (now + timedelta(minutes=next_m)).isoformat()
+        if args.mood is not None:
+            state["last_mood"] = args.mood
+        return True, extra
 
     if args.set_quiet_hours:
         start_s, end_s = args.set_quiet_hours
@@ -254,7 +288,7 @@ def apply_state_mutation(state: dict, args, now: datetime) -> bool:
         if args.mood is not None:
             state["last_mood"] = args.mood
 
-    return mutated
+    return mutated, extra
 
 
 def main():
@@ -275,8 +309,10 @@ def main():
     parser.add_argument("--restart-on-resume", action="store_true", help="Also set quit_started_at to resume time")
     parser.add_argument("--pause-hours", type=float, help="Pause proactive pushes for N hours from now")
     parser.add_argument("--restart-now", action="store_true", help="Restart quit timer from current time")
+    parser.add_argument("--stop", action="store_true", help="Stop quit timer indefinitely and clear schedule")
     parser.add_argument("--resume", action="store_true", help="Clear paused_until and resume active pushes")
     parser.add_argument("--ack-reply", action="store_true", help="Reset unread_streak and update last_user_reply_at")
+    parser.add_argument("--cron-sent", action="store_true", help="Record proactive cron push (increments unread_streak)")
     parser.add_argument("--next-in-minutes", type=int, help="Schedule next_check_at N minutes from now")
     parser.add_argument("--set-quiet-hours", nargs=2, metavar=("START", "END"), help="Update quiet_hours HH:MM HH:MM")
     parser.add_argument("--mood", type=str, help="Optional last_mood value when updating state")
@@ -324,11 +360,16 @@ def main():
 
     # Handle state mutation mode first if any mutation flag was passed
     try:
-        if apply_state_mutation(state, args, now):
+        mutated, extra = apply_state_mutation(state, args, now)
+        if mutated:
             if not args.dry_run:
                 with open(state_path, "w", encoding="utf-8") as f:
                     json.dump(state, f, ensure_ascii=False, indent=2)
-            print(json.dumps({"updated": True, "dry_run": bool(args.dry_run), "state": state}, ensure_ascii=False))
+                if not args.cron_sent:
+                    reset_gate_sticky(state_path)
+            out = {"updated": True, "dry_run": bool(args.dry_run), "state": state}
+            out.update(extra)
+            print(json.dumps(out, ensure_ascii=False))
             sys.exit(0)
     except ValueError as ve:
         print(f"Error: {ve}", file=sys.stderr)
